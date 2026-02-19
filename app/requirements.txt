@@ -1,3 +1,8 @@
+# HIV Guidelines Assistant - Python Dependencies
+# Includes: Streamlit, pydantic-ai (with Mistral support), LangChain, and all UI enhancements
+# Note: pydantic-ai includes Mistral support via the 'mistral' extra (already included)
+# Set MISTRAL_API_KEY in your .env file or Streamlit Cloud secrets
+
 ag-ui-protocol==0.1.11 ; python_version >= "3.11" and python_version < "4.0" \
     --hash=sha256:b0cc25570462a8eba8e57a098e0a2d6892a1f571a7bea7da2d4b60efd5d66789 \
     --hash=sha256:b336dfebb5751e9cc2c676a3008a4bce4819004e6f6f8cba73169823564472ae

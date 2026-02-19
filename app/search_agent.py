@@ -50,32 +50,37 @@ Your role is to support clinicians with guideline-based information, not to repl
 """.strip()
 
 
-def init_agent(vectorstore_tuple, repo_owner: str, repo_name: str, model: str = "openai:gpt-4o-mini"):
+def init_agent(
+    vectorstore_tuple,
+    repo_owner: str,
+    repo_name: str,
+    model: str = "mistral:mistral-small-latest",
+):
     """
     Initialize the pydantic-ai agent with search tools.
     From notebook cell 47.
-    
+
     Args:
         vectorstore_tuple: Tuple of (vectorstore, table) from ingest.index_data()
         repo_owner: Repository owner (for context)
         repo_name: Repository name (for context)
-        model: Model identifier (default: "openai:gpt-4o-mini")
-        
+        model: Model identifier (default: "mistral:mistral-small-latest")
+
     Returns:
         Configured pydantic-ai Agent
     """
     # Unpack the vectorstore tuple
     vectorstore, table = vectorstore_tuple
-    
+
     # Set up the search tools with the vectorstore
     embeddings = HuggingFaceEmbeddings(
         model_name="sentence-transformers/all-MiniLM-L6-v2"
     )
     search_tools.set_search_index(vectorstore, table, embeddings)
-    
+
     # Create system prompt
     system_prompt = create_system_prompt(repo_owner, repo_name)
-    
+
     # Create the agent with the text_search tool
     # From notebook cell 47
     agent = Agent(
@@ -84,6 +89,6 @@ def init_agent(vectorstore_tuple, repo_owner: str, repo_name: str, model: str = 
         system_prompt=system_prompt,
         tools=[search_tools.text_search],
     )
-    
+
     print(f"Agent initialized with model: {model}")
     return agent

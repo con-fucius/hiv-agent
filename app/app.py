@@ -1,6 +1,7 @@
 import os
 import time
 from dotenv import load_dotenv
+
 load_dotenv()
 
 import asyncio
@@ -9,52 +10,94 @@ import streamlit as st
 import threading
 import logs
 
-# Ingest and search_agent are imported inside init_agent() so the app starts
-# quickly and passes Cloud health checks; heavy deps load on first use.
 
-# Ensure OPENAI_API_KEY is available (from .env locally or Streamlit Cloud secrets)
-if not os.environ.get("OPENAI_API_KEY"):
+# Load CSS and JS
+def load_css():
+    css_file = os.path.join(os.path.dirname(__file__), "custom_styles.css")
     try:
-        key = st.secrets.get("OPENAI_API_KEY")
+        with open(css_file, "r") as f:
+            css_content = f.read()
+        st.markdown(f"<style>{css_content}</style>", unsafe_allow_html=True)
+    except FileNotFoundError:
+        pass
+
+
+load_css()
+
+# Adjust layout when sidebar is collapsed
+st.markdown(
+    """
+<script>
+(function() {
+    const update = () => {
+        const body = document.body;
+        if (!body) return;
+        const sidebar = document.querySelector('[data-testid="stSidebar"]');
+        if (!sidebar) {
+            body.classList.add('kq-sidebar-collapsed');
+            return;
+        }
+        const width = sidebar.getBoundingClientRect().width;
+        if (width < 40) {
+            body.classList.add('kq-sidebar-collapsed');
+        } else {
+            body.classList.remove('kq-sidebar-collapsed');
+        }
+    };
+    const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener('resize', update);
+    setInterval(update, 300);
+    update();
+})();
+</script>
+""",
+    unsafe_allow_html=True,
+)
+
+@st.cache_resource(show_spinner=False)
+def _get_async_loop():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    return loop
+
+# API Key check
+if not os.environ.get("MISTRAL_API_KEY"):
+    try:
+        key = st.secrets.get("MISTRAL_API_KEY")
         if key:
-            os.environ["OPENAI_API_KEY"] = key
+            os.environ["MISTRAL_API_KEY"] = key
     except Exception:
         pass
 
-# --- Configuration ---
-PDF_PATH = "Kenya-ARV-Guidelines-2022-Final-1.pdf"  # Update this to your HIV guideline PDF
-REPO_OWNER = "MOH-Kenya"  # Update as needed
-REPO_NAME = "HIV-Guidelines"  # Update as needed
+# Config
+PDF_PATH = "Kenya-ARV-Guidelines-2022-Final-1.pdf"
+REPO_OWNER = "MOH-Kenya"
+REPO_NAME = "HIV-Guidelines"
 
-# --- Streamlit UI (set_page_config must be first Streamlit call) ---
-st.set_page_config(
-    page_title="HIV Guidelines Assistant",
-    page_icon="🏥",
-    layout="centered",
-)
+st.set_page_config(page_title="KiniQ", layout="wide")
 
 
+# Check API key
 def _check_api_key():
-    """Show a clear error if OPENAI_API_KEY is missing (e.g. on Streamlit Cloud)."""
-    if not os.environ.get("OPENAI_API_KEY"):
-        st.error(
-            "**OpenAI API key is not set.**\n\n"
-            "On Streamlit Cloud: open **Manage app** → **Settings** → **Secrets** and add:\n\n"
-            "```\nOPENAI_API_KEY = \"your-key-here\"\n```\n\n"
-            "Locally: add `OPENAI_API_KEY` to your `.env` file."
-        )
+    if not os.environ.get("MISTRAL_API_KEY"):
+        st.error("Mistral API key is not set. Add MISTRAL_API_KEY to your .env file.")
         st.stop()
 
-# Background init state (avoids blocking the WebSocket for minutes; reruns keep connection alive)
+
+_check_api_key()
+
+# Background agent init
 _agent_holder = {}
 _init_thread = None
 _init_lock = threading.Lock()
 
 
 def _heavy_init():
-    """Run indexing and agent init (no Streamlit calls — safe to run in a thread)."""
     import ingest
     import search_agent
+
     index = ingest.index_data(PDF_PATH)
     return search_agent.init_agent(index, REPO_OWNER, REPO_NAME)
 
@@ -70,10 +113,6 @@ def _run_heavy_init():
 
 
 def get_agent():
-    """
-    Return the agent when ready. If still loading, returns None so the UI can
-    show a message and rerun (keeps connection alive instead of blocking for minutes).
-    """
     with _init_lock:
         if "agent" in _agent_holder:
             return _agent_holder["agent"]
@@ -86,99 +125,76 @@ def get_agent():
     return None
 
 
-_check_api_key()
-
-st.title("🏥 HIV Guidelines Assistant")
-st.caption("Ask me anything about HIV/AIDS treatment and ARV guidelines")
-
-# Add sidebar with information
-with st.sidebar:
-    st.header("ℹ️ About")
-    st.markdown("""
-    This assistant helps you find information from the Kenya HIV Prevention 
-    and Treatment Guidelines.
-    
-    **Topics covered:**
-    - ART regimens
-    - Treatment eligibility
-    - Dosing guidelines
-    - Special populations
-    - Monitoring & follow-up
-    - TB/HIV co-infection
-    - And more...
-    """)
-    
-    st.divider()
-    
-    if st.button("🗑️ Clear Chat History"):
-        st.session_state.messages = []
-        st.rerun()
-
-# Initialize chat history
+# Initialize session state
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "current_page" not in st.session_state:
+    st.session_state.current_page = "Quick Chat"
+if "pending_prompt" not in st.session_state:
+    st.session_state.pending_prompt = None
 
-# Display chat history
-for msg in st.session_state.messages:
-    with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+# Initialize Query Builder state
+if "qb_patient" not in st.session_state:
+    st.session_state.qb_patient = "Select..."
+if "qb_condition" not in st.session_state:
+    st.session_state.qb_condition = "Select..."
+if "qb_comorbidity" not in st.session_state:
+    st.session_state.qb_comorbidity = "Select..."
+if "qb_first" not in st.session_state:
+    st.session_state.qb_first = False
+if "qb_second" not in st.session_state:
+    st.session_state.qb_second = False
+if "qb_prophy" not in st.session_state:
+    st.session_state.qb_prophy = False
+if "qb_monitor" not in st.session_state:
+    st.session_state.qb_monitor = False
 
-# Sentinel for end of stream (must not be a string chunk)
+
+# Stream response using threading and queue - proven working approach
 _STREAM_END = object()
 
+
 def stream_response(prompt: str):
-    """Stream tokens in real time: run the async agent in a single task in a background thread, yield chunks via queue."""
     agent = get_agent()
     chunk_queue = queue.Queue()
-    result_holder = {}  # full_text, new_messages (set by background thread)
+    result_holder = {}
 
-    async def run_stream_and_enqueue():
+    async def run_async():
         full_text = ""
-        new_messages = []
+        messages = []
         try:
             async with agent.run_stream(user_prompt=prompt) as result:
-                try:
-                    async for chunk in result.stream_text(delta=True, debounce_by=0.01):
-                        if chunk:
-                            full_text += chunk
-                            try:
-                                chunk_queue.put(chunk)
-                            except Exception:
-                                break
-                except Exception:
-                    pass
+                async for chunk in result.stream_text(delta=True, debounce_by=0.01):
+                    if chunk:
+                        full_text += chunk
+                        chunk_queue.put(chunk)
                 if not full_text:
-                    try:
-                        output = await result.get_output()
-                        full_text = output if isinstance(output, str) else str(output)
-                        if full_text:
-                            chunk_queue.put(full_text)
-                    except Exception:
-                        full_text = "Sorry, I couldn't generate a response. Please try again."
-                        chunk_queue.put(full_text)
-                new_messages = result.new_messages()
+                    output = await result.get_output()
+                    full_text = str(output) if output else "No response generated."
+                    chunk_queue.put(full_text)
+                messages = result.new_messages()
             result_holder["full_text"] = full_text
-            result_holder["new_messages"] = new_messages
-        except Exception:
-            result_holder["full_text"] = result_holder.get("full_text", "Sorry, something went wrong. Please try again.")
-            result_holder["new_messages"] = result_holder.get("new_messages", [])
+            result_holder["messages"] = messages
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            error_msg = f"Error: {str(e)}"
+            result_holder["full_text"] = error_msg
+            chunk_queue.put(error_msg)
         finally:
-            try:
-                chunk_queue.put(_STREAM_END)
-            except Exception:
-                pass
+            chunk_queue.put(_STREAM_END)
+    loop = _get_async_loop()
+    try:
+        future = asyncio.run_coroutine_threadsafe(run_async(), loop)
+    except RuntimeError as e:
+        if "Event loop is closed" in str(e):
+            st.cache_resource.clear()
+            loop = _get_async_loop()
+            future = asyncio.run_coroutine_threadsafe(run_async(), loop)
+        else:
+            raise
 
-    def run_in_thread():
-        try:
-            asyncio.run(run_stream_and_enqueue())
-        except Exception:
-            try:
-                chunk_queue.put(_STREAM_END)
-            except Exception:
-                pass
-
-    thread = threading.Thread(target=run_in_thread, daemon=True)
-    thread.start()
+    # Yield chunks as they arrive
     try:
         while True:
             piece = chunk_queue.get()
@@ -188,53 +204,282 @@ def stream_response(prompt: str):
     except GeneratorExit:
         pass
     finally:
-        thread.join(timeout=1.0)
+        if not future.done():
+            future.cancel()
+
+    # Log and store result
     st.session_state._last_response = result_holder.get("full_text", "")
-    if result_holder.get("new_messages"):
+    if result_holder.get("messages"):
         try:
-            logs.log_interaction_to_file(agent, result_holder["new_messages"])
-        except Exception:
+            logs.log_interaction_to_file(agent, result_holder["messages"])
+        except:
             pass
 
-# --- Sample questions ---
-if len(st.session_state.messages) == 0:
-    st.markdown("### 💡 Try asking:")
-    col1, col2 = st.columns(2)
-    
-    sample_questions = [
-        "What are the first-line ART regimens for adults?",
-        "When should ART be initiated after HIV diagnosis?",
-        "What are the eligibility criteria for starting ART?",
-        "How should pregnant women with HIV be treated?",
-    ]
-    
-    for i, question in enumerate(sample_questions):
-        col = col1 if i % 2 == 0 else col2
-        if col.button(question, key=f"sample_{i}"):
-            # Same path as chat input: set prompt; the block below will process it in this run
-            st.session_state.pending_prompt = question
 
-# --- Single path: chat input or sample-question prompt ---
-prompt = st.session_state.pop("pending_prompt", None) or st.chat_input("Ask your question about HIV guidelines...")
-if prompt:
+def format_timestamp():
+    from datetime import datetime
+
+    return datetime.now().strftime("%H:%M")
+
+
+# Build query prefix from session state
+def build_query_prefix():
+    parts = []
+
+    pt = st.session_state.get("qb_patient", "Select...")
+    cond = st.session_state.get("qb_condition", "Select...")
+    comorb = st.session_state.get("qb_comorbidity", "Select...")
+
+    if pt != "Select...":
+        parts.append(pt)
+    if cond != "Select...":
+        parts.append(cond)
+    if comorb not in ["Select...", "None"]:
+        parts.append(f"with {comorb}")
+
+    filters = []
+    if st.session_state.get("qb_first"):
+        filters.append("first-line")
+    if st.session_state.get("qb_second"):
+        filters.append("second-line")
+    if st.session_state.get("qb_prophy"):
+        filters.append("prophylaxis")
+    if st.session_state.get("qb_monitor"):
+        filters.append("monitoring")
+
+    result = ""
+    if parts:
+        result += "For " + " ".join(parts).lower() + ": "
+    if filters:
+        result += "[" + ", ".join(filters) + "] "
+
+    return result
+
+
+# Sidebar
+with st.sidebar:
+    st.markdown("**KiniQ**")
+
+    pages = ["Quick Chat", "Query Builder", "About"]
+    for page in pages:
+        is_active = st.session_state.current_page == page
+        btn_type = "primary" if is_active else "secondary"
+        if st.button(page, key=f"nav_{page}", use_container_width=True, type=btn_type):
+            if not is_active:
+                st.session_state.current_page = page
+                st.rerun()
+
+# Handle pending prompts from query builder or sample questions
+if st.session_state.pending_prompt:
+    prompt_text = st.session_state.pending_prompt
+    st.session_state.pending_prompt = None
+
     agent = get_agent()
     if agent is None:
-        st.info(
-            "**First-time setup:** Loading and indexing HIV guidelines. "
-            "This may take less than 1 minutes."
-        )
-        with st.spinner("Indexing PDF..."):
+        with st.spinner("Loading..."):
             while get_agent() is None:
                 time.sleep(0.5)
         agent = get_agent()
 
-    # Same for typed prompts and sample questions: append user message, show, stream, save
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
+    st.session_state.messages.append({"role": "user", "content": prompt_text})
 
-    with st.chat_message("assistant"):
-        response_text = st.write_stream(stream_response(prompt))
+    try:
+        with st.chat_message("user"):
+            st.markdown(prompt_text)
 
-    final_text = getattr(st.session_state, "_last_response", None) or response_text or ""
-    st.session_state.messages.append({"role": "assistant", "content": final_text or "No response generated."})
+        with st.chat_message("assistant"):
+            response = ""
+            status_placeholder = st.empty()
+            response_placeholder = st.empty()
+            status_placeholder.markdown(
+                '<div class="kq-thinking" aria-hidden="true">'
+                '<span></span><span></span><span></span></div>',
+                unsafe_allow_html=True,
+            )
+            for chunk in stream_response(prompt_text):
+                response += chunk
+                response_placeholder.markdown(response)
+                if status_placeholder:
+                    status_placeholder.empty()
+            if status_placeholder:
+                status_placeholder.empty()
+            st.caption(format_timestamp())
+
+        st.session_state.messages.append({"role": "assistant", "content": response})
+    except Exception as e:
+        st.error(f"Error: {str(e)}")
+        st.session_state.messages.append(
+            {"role": "assistant", "content": f"Error: {str(e)}"}
+        )
+
+    st.rerun()
+
+# Quick Chat Page
+if st.session_state.current_page == "Quick Chat":
+    cols = st.columns([10, 1])
+    with cols[0]:
+        st.title("KiniQ")
+        st.caption(
+            "Evidence-based answers from Kenya National HIV Treatment Guidelines"
+        )
+    with cols[1]:
+        st.write("")
+        if st.button("Clear"):
+            st.session_state.messages = []
+            st.rerun()
+
+    # Display messages
+    for msg in st.session_state.messages:
+        role = msg["role"]
+        content = msg["content"]
+        with st.chat_message(role):
+            st.markdown(content)
+            if role == "assistant":
+                st.caption(format_timestamp())
+
+    # Sample questions
+    if len(st.session_state.messages) == 0:
+        st.markdown('<div class="kq-section-title">Quick Questions</div>', unsafe_allow_html=True)
+        questions = [
+            "What are the first-line ART regimens for adults?",
+            "When should ART be initiated after HIV diagnosis?",
+            "What are the eligibility criteria for starting ART?",
+            "How should pregnant women with HIV be treated?",
+        ]
+        st.markdown('<div class="kq-quick">', unsafe_allow_html=True)
+        qcols = st.columns(2)
+        for i, q in enumerate(questions):
+            with qcols[i % 2]:
+                if st.button(q, key=f"q_{i}", use_container_width=True):
+                    st.session_state.pending_prompt = q
+                    st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    # Input
+    user_input = st.chat_input("Ask your question...")
+    if user_input:
+        st.session_state.pending_prompt = user_input
+        st.rerun()
+
+# Smart Query Builder Page
+elif st.session_state.current_page == "Query Builder":
+    cols = st.columns([10, 1])
+    with cols[0]:
+        st.title("Query Builder")
+        st.caption("Build structured clinical queries with context")
+    with cols[1]:
+        st.write("")
+        if st.button("Clear"):
+            st.session_state.qb_patient = "Select..."
+            st.session_state.qb_condition = "Select..."
+            st.session_state.qb_comorbidity = "Select..."
+            st.session_state.qb_first = False
+            st.session_state.qb_second = False
+            st.session_state.qb_prophy = False
+            st.session_state.qb_monitor = False
+            st.rerun()
+
+    st.markdown('<div class="kq-qb">', unsafe_allow_html=True)
+
+    # Query Preview
+    st.markdown('<div class="kq-qb-divider"></div>', unsafe_allow_html=True)
+    st.markdown("**Query Preview**")
+    preview = build_query_prefix()
+    if preview:
+        st.code(preview)
+    else:
+        st.markdown("*Select options below to build your query*")
+
+    # Clinical Context
+    st.markdown('<div class="kq-qb-divider"></div>', unsafe_allow_html=True)
+    st.markdown("**Clinical Context**")
+    ctx_cols = st.columns(3)
+    with ctx_cols[0]:
+        st.selectbox(
+            "Patient Type",
+            ["Select...", "Adult", "Adolescent (10-19)", "Child (<10)", "Infant (<1)"],
+            key="qb_patient",
+            label_visibility="collapsed",
+        )
+    with ctx_cols[1]:
+        st.selectbox(
+            "Condition",
+            [
+                "Select...",
+                "Treatment-naive",
+                "Treatment-experienced",
+                "Pregnant",
+                "Breastfeeding",
+            ],
+            key="qb_condition",
+            label_visibility="collapsed",
+        )
+    with ctx_cols[2]:
+        st.selectbox(
+            "Comorbidity",
+            [
+                "Select...",
+                "None",
+                "TB",
+                "Hepatitis B",
+                "Hepatitis C",
+                "Chronic kidney disease",
+            ],
+            key="qb_comorbidity",
+            label_visibility="collapsed",
+        )
+
+    # Filters
+    st.markdown('<div class="kq-qb-divider"></div>', unsafe_allow_html=True)
+    st.markdown("**Filters**")
+    fcols = st.columns(4)
+    with fcols[0]:
+        st.checkbox("First-line", key="qb_first")
+    with fcols[1]:
+        st.checkbox("Second-line", key="qb_second")
+    with fcols[2]:
+        st.checkbox("Prophylaxis", key="qb_prophy")
+    with fcols[3]:
+        st.checkbox("Monitoring", key="qb_monitor")
+
+    # Question
+    st.markdown('<div class="kq-qb-divider"></div>', unsafe_allow_html=True)
+    st.markdown("**Your Question**")
+    query_text = st.text_area(
+        "Question",
+        placeholder="What are the recommended regimens?",
+        label_visibility="collapsed",
+        height=80,
+    )
+
+    if st.button("Submit Query", use_container_width=True):
+        if query_text.strip():
+            prefix = build_query_prefix()
+            full_query = prefix + query_text if prefix else query_text
+            st.session_state.pending_prompt = full_query
+            st.session_state.current_page = "Quick Chat"
+            st.rerun()
+        else:
+            st.warning("Please enter a question")
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+# About Page
+elif st.session_state.current_page == "About":
+
+    st.markdown("""
+    <div class="kq-about-title">KiniQ</div>
+    
+    KiniQ is an evidence-based clinical decision support tapping on the official Kenya National HIV Prevention and Treatment Guidelines.
+    KiniQ provides healthcare professionals guideline-based information to support patient service delivery.
+    
+    **Coverage:**
+    - ART Regimens & Eligibility
+    - Dosing & Special Populations
+    - TB/HIV Co-infection
+    - PMTCT & Pregnancy
+    - Monitoring & Follow-up
+    
+    **Version:** 0.0.1
+    
+    """, unsafe_allow_html=True)
